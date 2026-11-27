@@ -33,6 +33,8 @@ from homeassistant.components.sensor.const import UNIT_CONVERTERS
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     PERCENTAGE,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
     EntityCategory,
     UnitOfElectricPotential,
     UnitOfEnergy,
@@ -83,6 +85,15 @@ def _connector_lock_state_name(vehicle: Vehicle) -> str | None:
     state = vehicle.ev_connector_lock_state
     return None if state is None else state.name.lower()
 
+
+TIRE_PRESSURE_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "tire_pressure_front_left",
+        "tire_pressure_front_right",
+        "tire_pressure_rear_left",
+        "tire_pressure_rear_right",
+    }
+)
 
 SENSOR_DESCRIPTIONS: Final[tuple[HyundaiKiaSensorEntityDescription, ...]] = (
     HyundaiKiaSensorEntityDescription(
@@ -161,8 +172,9 @@ SENSOR_DESCRIPTIONS: Final[tuple[HyundaiKiaSensorEntityDescription, ...]] = (
         key="ev_battery_soh_percentage",
         translation_key="ev_battery_soh_percentage",
         native_unit_of_measurement=PERCENTAGE,
-        device_class=SensorDeviceClass.BATTERY,
+        icon="mdi:battery-heart",
         state_class=SensorStateClass.MEASUREMENT,
+        # Not BATTERY (kia_uvo #2085): battery means charge left, not health.
         # The lib keeps the 255 sentinel (kia_uvo #1935) unknown.
         exists=_is_electrified,
     ),
@@ -542,9 +554,10 @@ SENSOR_DESCRIPTIONS: Final[tuple[HyundaiKiaSensorEntityDescription, ...]] = (
     # exactly for direct-TPMS vehicles (known PressureUnit), None
     # for indirect TPMS (PressureUnit 3, e.g. KONA — #1786) and
     # old-protocol vehicles, which never report a numeric
-    # pressure. A None pressure -> HA `unknown` until a poll
-    # catches the car driving. The same gate applies to all four
-    # tire_pressure_* sensors below.
+    # pressure. While parked the backend reports no-data sentinels,
+    # so the sensor retains its last known reading and restores it
+    # across restarts rather than dropping to `unknown`. The same
+    # gate applies to all four tire_pressure_* sensors below.
     HyundaiKiaSensorEntityDescription(
         key="tire_pressure_front_left",
         translation_key="tire_pressure_front_left",
@@ -1177,6 +1190,11 @@ class HyundaiKiaConnectSensor(RestoreSensor, SensorEntity, HyundaiKiaConnectEnti
         self.entity_description = description
         self._key = description.key
         self._last_dynamic_unit: str | None = None
+        self._last_known_value: StateType | None = None
+        if self._key in TIRE_PRESSURE_KEYS:
+            initial_value = getattr(vehicle, self._key, None)
+            if initial_value is not None:
+                self._last_known_value = cast(StateType, initial_value)
         self._attr_unique_id = f"{DOMAIN}_{vehicle.id}_{self._key}"
         self._attr_icon = description.icon
         self._attr_state_class = description.state_class
@@ -1208,14 +1226,50 @@ class HyundaiKiaConnectSensor(RestoreSensor, SensorEntity, HyundaiKiaConnectEnti
             if value in (None, [], ""):
                 return "None"
             return cast(StateType | datetime, value)
+        if self._key in TIRE_PRESSURE_KEYS:
+            value = getattr(self.vehicle, self._key, None)
+            if value is not None:
+                return cast(StateType, value)
+            return self._last_known_value
         return cast(StateType | datetime, value)
 
     async def async_added_to_hass(self) -> None:
-        """Restore the last known dynamic unit after a restart."""
+        """Restore the last known dynamic unit and value after a restart."""
         await super().async_added_to_hass()
         last_sensor_data = await self.async_get_last_sensor_data()
-        if last_sensor_data is not None and last_sensor_data.native_unit_of_measurement:
-            self._last_dynamic_unit = last_sensor_data.native_unit_of_measurement
+        if last_sensor_data is not None:
+            if last_sensor_data.native_unit_of_measurement:
+                self._last_dynamic_unit = last_sensor_data.native_unit_of_measurement
+            if (
+                self._key in TIRE_PRESSURE_KEYS
+                and self._last_known_value is None
+                and last_sensor_data.native_value is not None
+            ):
+                self._last_known_value = cast(StateType, last_sensor_data.native_value)
+
+        if (
+            self._key in TIRE_PRESSURE_KEYS
+            and self._last_known_value is None
+            and (last_state := await self.async_get_last_state()) is not None
+            and last_state.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE)
+        ):
+            try:
+                self._last_known_value = (
+                    float(last_state.state)
+                    if "." in last_state.state
+                    else int(last_state.state)
+                )
+            except ValueError:
+                pass
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Handle updated data from the coordinator."""
+        if self._key in TIRE_PRESSURE_KEYS:
+            value = getattr(self.vehicle, self._key, None)
+            if value is not None:
+                self._last_known_value = cast(StateType, value)
+        super()._handle_coordinator_update()
 
     @property
     def native_unit_of_measurement(self) -> str | None:
