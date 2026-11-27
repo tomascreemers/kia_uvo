@@ -429,6 +429,9 @@
       "last_scanned_at": {
         "name": "上次查詢時間"
       },
+      "lifetime_driving_energy_estimate": {
+        "name": "Lifetime Driving Energy (Estimate)"
+      },
       "ev_battery_percentage": {
         "name": "動力電池電量"
       },
@@ -986,6 +989,9 @@
       },
       "ev_v2l_discharge_limit": {
         "name": "V2L 放電上限"
+      },
+      "lifetime_average_consumption": {
+        "name": "Lifetime Average Consumption"
       }
     },
     "device_tracker": {
