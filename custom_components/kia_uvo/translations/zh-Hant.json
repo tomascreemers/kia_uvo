@@ -564,6 +564,12 @@
       "data": {
         "name": "資料"
       },
+      "driving_distance": {
+        "name": "Driving Distance"
+      },
+      "driving_energy": {
+        "name": "Driving Energy"
+      },
       "daily_driving_stats": {
         "name": "每日駕駛統計"
       },
