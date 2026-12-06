@@ -38,6 +38,7 @@ from hyundai_kia_connect_api.const import WINDOW_STATE
 from hyundai_kia_connect_api.exceptions import (
     APIError,
     AuthenticationError,
+    AuthenticationRedirectError,
     RateLimitingError,
     UnsupportedControlError,
 )
@@ -71,6 +72,9 @@ SIGNAL_SVM_RENDER = DOMAIN + "_{}_svm_render"
 # cached state, "force" is an explicit fresh read.
 PollMode = Literal["check", "cached", "force"]
 
+# The EU sign-in also bounces to the login page while its backend is down (#2153).
+AUTH_REDIRECT_RETRY_MINUTES = (30, 60, 120, 240, 240, 240)
+
 
 class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Class to manage fetching data from the API."""
@@ -92,6 +96,8 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
         self._failed_vehicles: set[str] = set()
         # Consecutive failed polls per vehicle (drives the "skip it" hint).
         self._vehicle_failures: dict[str, int] = {}
+        # Bounced sign-ins since the last good token check; None before the first.
+        self._auth_redirects: int | None = None
 
         self.vehicle_manager = VehicleManager(
             region=config_entry.data[CONF_REGION],
@@ -166,6 +172,16 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
         )
         try:
             await self.async_check_and_refresh_token()
+        except AuthenticationRedirectError as err:
+            tries = self._auth_redirects
+            if tries is None or tries == len(AUTH_REDIRECT_RETRY_MINUTES):
+                raise ConfigEntryAuthFailed(err) from err
+            self._auth_redirects = tries + 1
+            minutes = AUTH_REDIRECT_RETRY_MINUTES[tries]
+            raise UpdateFailed(
+                f"Sign-in returned to the login page, retrying in {minutes} min: {err}",
+                retry_after=minutes * 60,
+            ) from err
         except AuthenticationError as AuthError:
             raise ConfigEntryAuthFailed(AuthError) from AuthError
         except Exception as err:
@@ -183,6 +199,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
                 f"Token refresh failed, will retry in 60s: {err}",
                 retry_after=60,
             ) from err
+        self._auth_redirects = 0
         current_hour = dt_util.now().hour
 
         in_force_window = (
