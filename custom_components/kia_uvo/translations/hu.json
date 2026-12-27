@@ -433,9 +433,6 @@
       "last_scanned_at": {
         "name": "Utolsó lekérdezés"
       },
-      "lifetime_driving_energy_estimate": {
-        "name": "Lifetime Driving Energy (Estimate)"
-      },
       "ev_battery_percentage": {
         "name": "EV akkumulátor töltöttsége"
       },
@@ -570,27 +567,6 @@
       },
       "data": {
         "name": "Adatok"
-      },
-      "driving_distance": {
-        "name": "Driving Distance"
-      },
-      "driving_energy": {
-        "name": "Driving Energy"
-      },
-      "driving_energy_battery_care": {
-        "name": "Driving Energy Battery Care"
-      },
-      "driving_energy_climate": {
-        "name": "Driving Energy Climate"
-      },
-      "driving_energy_electronics": {
-        "name": "Driving Energy Electronics"
-      },
-      "driving_energy_motor": {
-        "name": "Driving Energy Motor"
-      },
-      "driving_energy_regenerated": {
-        "name": "Driving Energy Regenerated"
       },
       "daily_driving_stats": {
         "name": "Napi vezetési statisztika"
@@ -1011,9 +987,6 @@
       },
       "ev_v2l_discharge_limit": {
         "name": "V2L korlát"
-      },
-      "lifetime_average_consumption": {
-        "name": "Lifetime Average Consumption"
       }
     },
     "device_tracker": {

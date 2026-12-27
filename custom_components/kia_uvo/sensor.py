@@ -4,24 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
-from functools import partial
+from datetime import date, datetime
 import logging
-from typing import Any, Final, Literal, cast
+from typing import Any, Final, cast
 
-from homeassistant.components.recorder.models import (
-    StatisticData,
-    StatisticMeanType,
-    StatisticMetaData,
-)
-from homeassistant.components.recorder.statistics import (
-    StatisticsRow,
-    async_import_statistics,
-    get_last_short_term_statistics,
-    get_last_statistics,
-    get_metadata,
-    statistics_during_period,
-)
 from homeassistant.components.sensor import (
     RestoreSensor,
     SensorDeviceClass,
@@ -29,7 +15,6 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.components.sensor.const import UNIT_CONVERTERS
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     PERCENTAGE,
@@ -39,30 +24,17 @@ from homeassistant.const import (
     UnitOfElectricPotential,
     UnitOfEnergy,
     UnitOfEnergyDistance,
-    UnitOfLength,
     UnitOfPower,
     UnitOfTime,
 )
-from homeassistant.core import CoreState, HomeAssistant, callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.recorder import get_instance
-from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.typing import StateType
-from homeassistant.util import dt as dt_util
 from hyundai_kia_connect_api import Vehicle
 from hyundai_kia_connect_api.const import ENGINE_TYPES
 
 from .const import CHARGING_CURRENTS, DOMAIN, DYNAMIC_UNIT
 from .coordinator import HyundaiKiaConnectDataUpdateCoordinator
-from .driving_energy import (
-    ENERGY_PARTS,
-    ROW_RETENTION,
-    DailyTotal,
-    DrivingMeterTracker,
-    LateChange,
-    Quantity,
-    backfill_statistics,
-)
 from .entity import HyundaiKiaConnectEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -321,7 +293,6 @@ SENSOR_DESCRIPTIONS: Final[tuple[HyundaiKiaSensorEntityDescription, ...]] = (
         device_class=SensorDeviceClass.ENERGY,
         # A rolling 90-day window shrinks as days drop out; with a state
         # class, statistics would book every shrink as negative usage.
-        # driving_energy is the statistics-safe counterpart.
     ),
     HyundaiKiaSensorEntityDescription(
         key="total_power_regenerated",
@@ -745,10 +716,6 @@ async def async_setup_entry(
                     coordinator, coordinator.vehicle_manager.vehicles[vehicle_id]
                 )
             )
-        if (tracker := coordinator.driving_meters.get(vehicle_id)) is not None:
-            entities.extend(
-                _driving_meter_sensors(coordinator, config_entry, vehicle, tracker)
-            )
         entities.append(
             VehicleEntity(coordinator, coordinator.vehicle_manager.vehicles[vehicle_id])
         )
@@ -763,438 +730,6 @@ async def async_setup_entry(
 
 
 PARALLEL_UPDATES = 0
-
-
-@dataclass(frozen=True, kw_only=True)
-class DrivingMeterSensorEntityDescription(SensorEntityDescription):
-    """Describes a driving meter sensor."""
-
-    quantity: Quantity
-    native_unit_of_measurement: str
-
-
-DRIVING_METER_DESCRIPTIONS: Final[tuple[DrivingMeterSensorEntityDescription, ...]] = (
-    DrivingMeterSensorEntityDescription(
-        key="driving_energy",
-        translation_key="driving_energy",
-        quantity="energy",
-        icon="mdi:car-electric",
-        device_class=SensorDeviceClass.ENERGY,
-        state_class=SensorStateClass.TOTAL,
-        native_unit_of_measurement=UnitOfEnergy.WATT_HOUR,
-        suggested_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
-        suggested_display_precision=2,
-    ),
-    # Built from the same daily rows as the energy, so both cover the same
-    # trips and are booked on the same days. The API reports whole kilometres
-    # per day.
-    DrivingMeterSensorEntityDescription(
-        key="driving_distance",
-        translation_key="driving_distance",
-        quantity="distance",
-        icon="mdi:map-marker-distance",
-        device_class=SensorDeviceClass.DISTANCE,
-        state_class=SensorStateClass.TOTAL,
-        native_unit_of_measurement=UnitOfLength.KILOMETERS,
-        suggested_display_precision=0,
-    ),
-    # The motor, climate, electronics and battery care parts add up to the
-    # driving energy, so they can be its downstream devices in the energy
-    # dashboard. The motor part is net of the regenerated energy, which is a
-    # meter of its own and not part of the driving energy.
-    *(
-        DrivingMeterSensorEntityDescription(
-            key=f"driving_{part}",
-            translation_key=f"driving_{part}",
-            quantity=part,
-            icon=(
-                "mdi:battery-arrow-up"
-                if part == "energy_regenerated"
-                else "mdi:car-electric"
-            ),
-            device_class=SensorDeviceClass.ENERGY,
-            state_class=SensorStateClass.TOTAL,
-            native_unit_of_measurement=UnitOfEnergy.WATT_HOUR,
-            suggested_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
-            suggested_display_precision=2,
-        )
-        for part in ENERGY_PARTS
-    ),
-)
-
-
-def _driving_meter_sensors(
-    coordinator: HyundaiKiaConnectDataUpdateCoordinator,
-    config_entry: ConfigEntry,
-    vehicle: Vehicle,
-    tracker: DrivingMeterTracker,
-) -> list[SensorEntity]:
-    """Return the driving meters and the lifetime estimate built on them."""
-    return [
-        *(
-            DrivingMeterSensor(coordinator, config_entry, vehicle, tracker, description)
-            for description in DRIVING_METER_DESCRIPTIONS
-        ),
-        LifetimeDrivingEnergyEstimateSensor(coordinator, vehicle, tracker),
-    ]
-
-
-class DrivingMeterSensor(SensorEntity, HyundaiKiaConnectEntity):
-    """A total built from the daily driving rows, for statistics.
-
-    Every change moves the state when it is reported, and the recorder books
-    it in the statistics of that moment. A change to an earlier day is then
-    moved to that day's statistics, so the sums show it on the day it was
-    driven. The states cannot be moved: the history graph shows it when it
-    was reported.
-
-    The state starts at the total of the days before the meter, which are
-    imported as statistics leading up to it.
-    """
-
-    entity_description: DrivingMeterSensorEntityDescription
-
-    def __init__(
-        self,
-        coordinator: HyundaiKiaConnectDataUpdateCoordinator,
-        config_entry: ConfigEntry,
-        vehicle: Vehicle,
-        tracker: DrivingMeterTracker,
-        description: DrivingMeterSensorEntityDescription,
-    ) -> None:
-        """Initialize the sensor."""
-        super().__init__(coordinator, vehicle)
-        self.entity_description = description
-        self._attr_unique_id = f"{DOMAIN}_{vehicle.id}_{description.key}"
-        self._config_entry = config_entry
-        self._tracker = tracker
-
-    @property
-    def _daily_total(self) -> DailyTotal:
-        return self._tracker.meter.daily_total(self.entity_description.quantity)
-
-    @property
-    def native_value(self) -> float | None:
-        """Return the meter reading, or None until the meter has started."""
-        total = self._daily_total
-        return total.reading if total.initialized else None
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        """Return what was booked outside the state."""
-        total = self._daily_total
-        if total.started_at is None:
-            return {}
-        unit = self.entity_description.native_unit_of_measurement.lower()
-        return {
-            "measured_since": total.started_at.date().isoformat(),
-            f"booked_on_earlier_days_{unit}": round(total.measured - total.total, 3),
-        }
-
-    async def async_added_to_hass(self) -> None:
-        """Publish whenever the tracker has saved a change."""
-        await super().async_added_to_hass()
-        self.async_on_remove(self._tracker.add_listener(self._handle_meter_change))
-        self.async_on_remove(async_at_started(self.hass, self._async_at_started))
-
-    @callback
-    def _async_at_started(self, hass: HomeAssistant) -> None:
-        self._schedule_statistics_update()
-
-    @callback
-    def _handle_meter_change(self) -> None:
-        self.async_write_ha_state()
-        self._schedule_statistics_update()
-
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        super()._handle_coordinator_update()
-        # Retries statistics work that waited for the recorder.
-        self._schedule_statistics_update()
-
-    @callback
-    def _schedule_statistics_update(self) -> None:
-        # The recorder commits nothing before Home Assistant has started, and
-        # the start waits for tasks like this one.
-        if self.hass.state is not CoreState.running:
-            return
-        if self._daily_total.statistics_pending:
-            # Not a background task: cancelled after the recorder committed
-            # but before the mark, the change would be booked again.
-            self._config_entry.async_create_task(
-                self.hass,
-                self._async_update_statistics(),
-                f"{DOMAIN} {self.entity_id} statistics",
-            )
-
-    async def _async_update_statistics(self) -> None:
-        """Import the days before the meter once, then book the late changes.
-
-        Both go into this sensor's own statistics, as changes to the sums
-        from a given hour onwards. The recorder continues the sum from the
-        sensor's last short-term statistics, so this waits until it has
-        compiled some: a change made before then would be lost at the next
-        compile. The recorder runs its jobs in order, so each change lands on
-        top of the previous ones.
-
-        A change is only marked as done once the recorder has committed it:
-        marked earlier, a crash in between would lose it for good. A crash
-        after the commit but before the mark is saved books it twice; that
-        window is a single file write.
-        """
-        if "recorder" not in self.hass.config.components:
-            return
-        quantity = self.entity_description.quantity
-        async with self._tracker.statistics_lock(quantity):
-            # A snapshot: the tracker replaces its meter on every change.
-            total = self._daily_total
-            if not total.statistics_pending:
-                return
-            compiled = await self._async_last_short_term_start()
-            if compiled is None:
-                _LOGGER.debug(
-                    "%s has no short-term statistics yet; its backfill and late "
-                    "changes wait for them",
-                    self.entity_id,
-                )
-                return
-            recorder = get_instance(self.hass)
-            if not total.backfilled:
-                await self._async_import_backfill(total)
-                await recorder.async_block_till_done()
-                await self._tracker.async_mark_backfilled(quantity)
-            for change in total.late:
-                # A late change can only be taken out of the statistics of the
-                # period it was reported in once the recorder has compiled it.
-                if _short_term_period(change.reported_at).timestamp() > compiled:
-                    continue
-                if (hour := await self._async_booking_hour(total, change)) is None:
-                    continue
-                self._move_late(change, hour)
-                # One at a time: the next one's hour is looked up in the
-                # statistics this one changes.
-                await recorder.async_block_till_done()
-                await self._tracker.async_mark_backdated(quantity, [change])
-
-    async def _async_last_short_term_start(self) -> float | None:
-        """Return when the last compiled short-term statistics start, if any."""
-        last = await get_instance(self.hass).async_add_executor_job(
-            get_last_short_term_statistics,
-            self.hass,
-            1,
-            self.entity_id,
-            False,
-            {"sum"},
-        )
-        if rows := last.get(self.entity_id):
-            return rows[0]["start"]
-        return None
-
-    async def _async_last_hour_start(self) -> float | None:
-        """Return when the last compiled hourly statistics start, if any."""
-        last = await get_instance(self.hass).async_add_executor_job(
-            get_last_statistics, self.hass, 1, self.entity_id, False, {"sum"}
-        )
-        if rows := last.get(self.entity_id):
-            return rows[0]["start"]
-        return None
-
-    async def _async_statistics_rows(
-        self, start: datetime, end: datetime, period: Literal["hour", "day"]
-    ) -> list[StatisticsRow]:
-        """Return the statistics from ``start`` up to ``end``, oldest first."""
-        rows = await get_instance(self.hass).async_add_executor_job(
-            statistics_during_period,
-            self.hass,
-            start,
-            end,
-            {self.entity_id},
-            period,
-            None,
-            {"state", "sum"},
-        )
-        return rows.get(self.entity_id, [])
-
-    async def _async_statistics_metadata(self) -> StatisticMetaData:
-        """Return metadata to import with, in the unit the statistics are kept in.
-
-        The recorder keeps the unit of the first compiled state; importing
-        with another one would relabel the rows already there.
-        """
-        converter = UNIT_CONVERTERS[self.device_class]
-        stored = await get_instance(self.hass).async_add_executor_job(
-            partial(get_metadata, self.hass, statistic_ids={self.entity_id})
-        )
-        unit = (
-            stored[self.entity_id][1]["unit_of_measurement"]
-            if self.entity_id in stored
-            else self.unit_of_measurement
-        )
-        return {
-            "mean_type": StatisticMeanType.NONE,
-            "has_sum": True,
-            "name": None,
-            "source": "recorder",
-            "statistic_id": self.entity_id,
-            "unit_class": converter.UNIT_CLASS,
-            "unit_of_measurement": unit,
-        }
-
-    async def _async_import_backfill(self, total: DailyTotal) -> None:
-        """Import the days before the meter, then shift the compiled sums.
-
-        The recorder started this sensor's sums at 0, so the sums compiled
-        since the meter started are shifted up by the imported total. Each
-        imported state equals its sum: the state the meter started from is
-        that total too.
-        Re-importing replaces rows of an earlier import at the same hours.
-        """
-        backfill = backfill_statistics(total, dt_util.get_default_time_zone())
-        if backfill is None or not backfill.rows:
-            return
-        native_unit = self.entity_description.native_unit_of_measurement
-        metadata = await self._async_statistics_metadata()
-        unit = metadata["unit_of_measurement"]
-        converter = UNIT_CONVERTERS[self.device_class]
-        statistics: list[StatisticData] = []
-        for hour, value in backfill.rows:
-            converted = converter.convert(value, native_unit, unit)
-            statistics.append({"start": hour, "state": converted, "sum": converted})
-        async_import_statistics(self.hass, metadata, statistics)
-        get_instance(self.hass).async_adjust_statistics(
-            self.entity_id, backfill.meter_start, backfill.total, native_unit
-        )
-        _LOGGER.info(
-            "Imported %d days of driving %s before %s into %s",
-            len(total.baseline_rows),
-            self.entity_description.quantity,
-            total.started_at,
-            self.entity_id,
-        )
-
-    async def _async_booking_hour(
-        self, total: DailyTotal, change: LateChange
-    ) -> datetime | None:
-        """Return the hour to move ``change`` to, or None to wait.
-
-        That is its day's hour for late changes if the recorder compiled it,
-        else the latest hour of that day it did compile (the sensor was
-        unavailable after it), so it never lands on another day. A day with
-        no hour at all gets a row at that hour, carrying the sum before it.
-        Until the recorder has compiled past that hour, it waits.
-        """
-        tz = dt_util.get_default_time_zone()
-        hour = total.late_hour(change.day, tz)
-        last = await self._async_last_hour_start()
-        if last is None or last < hour.timestamp():
-            return None
-        day_start = dt_util.as_utc(datetime.combine(change.day, time(), tz))
-        end = hour + timedelta(hours=1)
-        if rows := await self._async_statistics_rows(day_start, end, "hour"):
-            return dt_util.utc_from_timestamp(rows[-1]["start"])
-        # By day: each day's row holds its last hour's sum and state.
-        before = await self._async_statistics_rows(hour - ROW_RETENTION, hour, "day")
-        if before and (previous := before[-1])["sum"] is not None:
-            row: StatisticData = {"start": hour, "sum": previous["sum"]}
-            if previous["state"] is not None:
-                row["state"] = previous["state"]
-            async_import_statistics(
-                self.hass, await self._async_statistics_metadata(), [row]
-            )
-        return hour
-
-    def _move_late(self, change: LateChange, hour: datetime) -> None:
-        """Move a late change from when it was reported to ``hour``."""
-        recorder = get_instance(self.hass)
-        native_unit = self.entity_description.native_unit_of_measurement
-        reported = _short_term_period(change.reported_at)
-        recorder.async_adjust_statistics(
-            self.entity_id, hour, change.value, native_unit
-        )
-        recorder.async_adjust_statistics(
-            self.entity_id, reported, -change.value, native_unit
-        )
-        _LOGGER.info(
-            "Moved %s %s of driving %s for %s, reported late at %s, to %s in %s",
-            change.value,
-            native_unit,
-            self.entity_description.quantity,
-            change.day,
-            reported.isoformat(),
-            hour.isoformat(),
-            self.entity_id,
-        )
-
-
-def _short_term_period(moment: datetime) -> datetime:
-    """Return the start of the recorder's 5-minute period holding ``moment``.
-
-    The meter takes the time just before it saves and publishes a change, so
-    the state moves in that period unless the save straddles its end.
-    """
-    moment = dt_util.as_utc(moment)
-    return moment.replace(
-        minute=moment.minute - moment.minute % 5, second=0, microsecond=0
-    )
-
-
-class LifetimeDrivingEnergyEstimateSensor(SensorEntity, HyundaiKiaConnectEntity):
-    """Estimated lifetime driving energy, for display only.
-
-    Energy before the meter started is estimated as the odometer at that time
-    times an average consumption. It has no state class, so changing the
-    average never affects statistics.
-    """
-
-    _attr_translation_key = "lifetime_driving_energy_estimate"
-    _attr_icon = "mdi:car-electric"
-    _attr_device_class = SensorDeviceClass.ENERGY
-    _attr_native_unit_of_measurement = UnitOfEnergy.WATT_HOUR
-    _attr_suggested_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
-    _attr_suggested_display_precision = 0
-
-    def __init__(
-        self,
-        coordinator: HyundaiKiaConnectDataUpdateCoordinator,
-        vehicle: Vehicle,
-        tracker: DrivingMeterTracker,
-    ) -> None:
-        """Initialize the sensor."""
-        super().__init__(coordinator, vehicle)
-        self._tracker = tracker
-        self._attr_unique_id = f"{DOMAIN}_{vehicle.id}_lifetime_driving_energy_estimate"
-
-    async def async_added_to_hass(self) -> None:
-        """Publish whenever the tracker has saved a change."""
-        await super().async_added_to_hass()
-        self.async_on_remove(self._tracker.add_listener(self.async_write_ha_state))
-
-    @property
-    def native_value(self) -> float | None:
-        """Return the estimate, or None when it cannot be made."""
-        return self._tracker.meter.lifetime_estimate_wh()
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        """Return what the estimate is based on."""
-        meter = self._tracker.meter
-        if (started_at := meter.energy.started_at) is None:
-            return {}
-        wh_per_km = meter.lifetime_average_wh_per_km
-        return {
-            "measured_since": started_at.date().isoformat(),
-            "odometer_at_start_km": meter.odometer_at_start_km,
-            "average_consumption_kwh_per_100km": (
-                round(wh_per_km / 10, 2) if wh_per_km is not None else None
-            ),
-            "average_source": (
-                "configured"
-                if meter.average_wh_per_km is not None
-                else "api_30_day_average"
-                if wh_per_km is not None
-                else None
-            ),
-        }
 
 
 class HyundaiKiaConnectSensor(RestoreSensor, SensorEntity, HyundaiKiaConnectEntity):

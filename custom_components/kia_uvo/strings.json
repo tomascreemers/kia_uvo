@@ -114,27 +114,6 @@
       "data": {
         "name": "Data"
       },
-      "driving_distance": {
-        "name": "Driving Distance"
-      },
-      "driving_energy": {
-        "name": "Driving Energy"
-      },
-      "driving_energy_battery_care": {
-        "name": "Driving Energy Battery Care"
-      },
-      "driving_energy_climate": {
-        "name": "Driving Energy Climate"
-      },
-      "driving_energy_electronics": {
-        "name": "Driving Energy Electronics"
-      },
-      "driving_energy_motor": {
-        "name": "Driving Energy Motor"
-      },
-      "driving_energy_regenerated": {
-        "name": "Driving Energy Regenerated"
-      },
       "dtc_count": {
         "name": "DTC Count"
       },
@@ -236,9 +215,6 @@
       },
       "last_scanned_at": {
         "name": "Last Scanned At"
-      },
-      "lifetime_driving_energy_estimate": {
-        "name": "Lifetime Driving Energy (Estimate)"
       },
       "next_service_distance": {
         "name": "Next Service"
@@ -695,9 +671,6 @@
       },
       "ev_v2l_discharge_limit": {
         "name": "V2L Limit"
-      },
-      "lifetime_average_consumption": {
-        "name": "Lifetime Average Consumption"
       }
     },
     "device_tracker": {
