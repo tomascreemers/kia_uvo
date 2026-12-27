@@ -57,7 +57,7 @@ After installation, go to **Settings** → **Devices & Services** → **Integrat
 - Geocoded Location (optional, disabled by default)
 - Location Last Updated
 - Daily Driving Stats, Today's Daily Driving Stats
-- Driving energy per day (total, motor, climate, electronics, battery care, regenerated) as long-term statistics for the Energy dashboard and statistics cards, not as sensors. They start ~30 days before setup, and a trip the car uploads late counts on the day it was driven
+- Driving energy (total, motor, climate, electronics, battery care, regenerated) and distance per day as long-term statistics for the Energy dashboard and statistics cards, not as sensors. They start ~30 days before setup, and a trip the car uploads late counts on the day it was driven
 - SVM Status (time of the last surround-view capture)
 
 ### EV Diagnostics (CCS2 vehicles)

@@ -109,3 +109,21 @@ async def test_regions_that_report_trips_are_skipped(recorder: FakeRecorder) -> 
     """Without the 90-day total, daily_stats holds trips."""
     await poll({1: 1000}, total=None)
     assert recorder.rows == {}
+
+
+@pytest.mark.parametrize(
+    ("unit", "km"), [("km", 100.0), ("mi", 160.934), (None, 100.0)]
+)
+async def test_distance_is_kept_in_km(
+    recorder: FakeRecorder, unit: str | None, km: float
+) -> None:
+    """The odometer's unit can change, the statistic's cannot."""
+    vehicle = Vehicle(id="AB-12", name="EV6", model="EV6")
+    vehicle.total_power_consumed = 1
+    vehicle.daily_stats = [
+        DailyDrivingStats(date=datetime(2026, 12, 1), distance=100, distance_unit=unit)
+    ]
+    hass = MagicMock()
+    hass.config.components = {"recorder"}
+    await async_import_driving_statistics(hass, vehicle)
+    assert recorder.per_day("kia_uvo:ab_12_distance") == {1: km}
