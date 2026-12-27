@@ -12,7 +12,7 @@ from homeassistant.const import (
     CONF_USERNAME,
     Platform,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntry
@@ -30,6 +30,7 @@ from .const import (
     REGIONS,
 )
 from .coordinator import HyundaiKiaConnectDataUpdateCoordinator
+from .driving_statistics import async_import_driving_statistics
 from .services import async_setup_services, async_unload_services
 
 _LOGGER = logging.getLogger(__name__)
@@ -68,6 +69,18 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     hass.data[DOMAIN][config_entry.unique_id] = coordinator
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
     async_setup_services(hass)
+
+    @callback
+    def _import_driving_statistics() -> None:
+        for vehicle in coordinator.vehicle_manager.vehicles.values():
+            config_entry.async_create_task(
+                hass, async_import_driving_statistics(hass, vehicle)
+            )
+
+    _import_driving_statistics()
+    config_entry.async_on_unload(
+        coordinator.async_add_listener(_import_driving_statistics)
+    )
 
     # Start push for each vehicle; regions without push skip inside.
     for vehicle_id in coordinator.vehicle_manager.vehicles:
