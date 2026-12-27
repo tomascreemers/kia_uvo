@@ -60,6 +60,7 @@ After installation, go to **Settings** → **Devices & Services** → **Integrat
 - Driving Energy, Driving Distance: meters for long-term statistics and the Energy dashboard, built from the daily driving stats, including the ~30 days before setup
 - Driving Energy Motor, Climate, Electronics and Battery Care, which add up to Driving Energy, and Driving Energy Regenerated (the motor part is already net of it)
 - Lifetime Driving Energy (Estimate): the odometer at setup times an average consumption, plus Driving Energy since then. Set each car's Lifetime Average Consumption (kWh/100 km, under its configuration entities) to the lifetime average the car shows; until then it is the API's 30-day average at setup
+- Driving energy (total, motor, climate, electronics, battery care, regenerated) and distance per day as long-term statistics for the Energy dashboard and statistics cards, not as sensors. They start ~30 days before setup, and a trip the car uploads late counts on the day it was driven
 - SVM Status (time of the last surround-view capture)
 
 ### EV Diagnostics (CCS2 vehicles)
