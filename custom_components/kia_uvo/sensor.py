@@ -23,6 +23,7 @@ from homeassistant.const import (
     EntityCategory,
     UnitOfElectricPotential,
     UnitOfEnergy,
+    UnitOfEnergyDistance,
     UnitOfPower,
     UnitOfTime,
 )
@@ -75,6 +76,11 @@ SENSOR_DESCRIPTIONS: Final[tuple[HyundaiKiaSensorEntityDescription, ...]] = (
         device_class=SensorDeviceClass.DISTANCE,
         native_unit_of_measurement=DYNAMIC_UNIT,
         state_class=SensorStateClass.MEASUREMENT,
+        # An EV can have an unknown range on its first poll (kia_uvo #2180).
+        exists=lambda vehicle: (
+            vehicle.engine_type == ENGINE_TYPES.EV
+            or vehicle._total_driving_range is not None
+        ),
     ),
     HyundaiKiaSensorEntityDescription(
         key="_odometer",
@@ -139,6 +145,11 @@ SENSOR_DESCRIPTIONS: Final[tuple[HyundaiKiaSensorEntityDescription, ...]] = (
         native_unit_of_measurement=PERCENTAGE,
         device_class=SensorDeviceClass.BATTERY,
         state_class=SensorStateClass.MEASUREMENT,
+        # An EV can have an unknown charge on its first poll.
+        exists=lambda vehicle: (
+            vehicle.engine_type == ENGINE_TYPES.EV
+            or vehicle.ev_battery_percentage is not None
+        ),
     ),
     HyundaiKiaSensorEntityDescription(
         key="ev_battery_soh_percentage",
@@ -172,6 +183,11 @@ SENSOR_DESCRIPTIONS: Final[tuple[HyundaiKiaSensorEntityDescription, ...]] = (
         device_class=SensorDeviceClass.DISTANCE,
         native_unit_of_measurement=DYNAMIC_UNIT,
         state_class=SensorStateClass.MEASUREMENT,
+        # An EV can have an unknown range on its first poll (kia_uvo #2180).
+        exists=lambda vehicle: (
+            vehicle.engine_type == ENGINE_TYPES.EV
+            or vehicle._ev_driving_range is not None
+        ),
     ),
     HyundaiKiaSensorEntityDescription(
         key="_fuel_driving_range",
@@ -179,6 +195,11 @@ SENSOR_DESCRIPTIONS: Final[tuple[HyundaiKiaSensorEntityDescription, ...]] = (
         icon="mdi:road-variant",
         device_class=SensorDeviceClass.DISTANCE,
         native_unit_of_measurement=DYNAMIC_UNIT,
+        # A PHEV's fuel range can be None at setup (kia_uvo #2162).
+        exists=lambda vehicle: (
+            vehicle.engine_type == ENGINE_TYPES.PHEV
+            or vehicle._fuel_driving_range is not None
+        ),
     ),
     HyundaiKiaSensorEntityDescription(
         key="fuel_level",
@@ -285,8 +306,10 @@ SENSOR_DESCRIPTIONS: Final[tuple[HyundaiKiaSensorEntityDescription, ...]] = (
         key="power_consumption_30d",
         translation_key="power_consumption_30d",
         icon="mdi:car-electric",
+        device_class=SensorDeviceClass.ENERGY_DISTANCE,
         state_class=SensorStateClass.MEASUREMENT,
-        native_unit_of_measurement=f"{UnitOfEnergy.WATT_HOUR}/km",
+        native_unit_of_measurement=UnitOfEnergyDistance.WATT_HOUR_PER_KM,
+        suggested_display_precision=1,
     ),
     HyundaiKiaSensorEntityDescription(
         key="front_left_seat_status",
