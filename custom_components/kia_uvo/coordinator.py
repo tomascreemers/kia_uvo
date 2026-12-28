@@ -44,6 +44,7 @@ from hyundai_kia_connect_api.exceptions import (
 from hyundai_kia_connect_api.svm_image import render_views
 
 from .const import (
+    COMMAND_REPORT_DELAYS_S,
     CONF_BRAND,
     CONF_ENABLE_GEOLOCATION_ENTITY,
     CONF_ENABLE_PUSH,
@@ -467,6 +468,17 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
                 _LOGGER.exception("Force refresh after call failed")
             self.async_set_updated_data(self.data)
 
+    async def _async_await_report(
+        self, vehicle_id: str, is_reported: Callable[[Vehicle], bool]
+    ) -> None:
+        """Read the server again, without waking the car, until the car has reported."""
+        for delay in COMMAND_REPORT_DELAYS_S:
+            if is_reported(self.vehicle_manager.vehicles[vehicle_id]):
+                return
+            await asyncio.sleep(delay)
+            await self._async_poll_vehicle(vehicle_id, mode="cached")
+            self.async_set_updated_data(self.data)
+
     async def _async_send_action(
         self,
         vehicle_id: str,
@@ -474,6 +486,7 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
         error_label: str,
         *,
         force_refresh: bool = False,
+        is_reported: Callable[[Vehicle], bool] | None = None,
     ) -> None:
         """Send a vehicle action, wait for completion, and refresh data.
 
@@ -481,6 +494,9 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
         from the Hyundai API when commands overlap. If another action is
         already in progress, raises HomeAssistantError immediately so
         the user gets a clear message instead of a mysterious long wait.
+
+        The car may report only after that refresh. With ``is_reported``, the
+        server is read a few more times, until its data shows the result.
         """
         if self._action_lock.locked():
             _LOGGER.warning(
@@ -508,6 +524,8 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
                     )
                 else:
                     await self.async_await_action_and_refresh(vehicle_id, action_id)
+                if is_reported is not None:
+                    await self._async_await_report(vehicle_id, is_reported)
             except Exception:
                 _LOGGER.exception(
                     "Action '%s' was sent but confirmation polling failed",
@@ -590,6 +608,9 @@ class HyundaiKiaConnectDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any
             vehicle_id,
             lambda: self.vehicle_manager.set_charge_limits(vehicle_id, ac, dc),
             "set charge limits",
+            is_reported=lambda vehicle: (
+                (vehicle.ev_charge_limits_ac, vehicle.ev_charge_limits_dc) == (ac, dc)
+            ),
         )
 
     async def async_set_charging_current(self, vehicle_id: str, level: int) -> None:

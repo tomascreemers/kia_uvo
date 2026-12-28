@@ -65,5 +65,8 @@ class OffPeakChargingMode(StrEnum):
 
 PUSH_REFRESH_THROTTLE_S: int = 60
 
+# Seconds before each extra read of the server until it shows a command's result (#2152).
+COMMAND_REPORT_DELAYS_S: tuple[int, ...] = (5, 15, 30)
+
 CONF_ENABLE_PUSH: str = "enable_push"
 DEFAULT_ENABLE_PUSH: bool = True
